@@ -1,0 +1,45 @@
+{
+  "_comment": "Copy this to config.json and edit. config.json is gitignored and never leaves your machine.",
+
+  "chromePath": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+
+  "maxAgeDays": 14,
+  "payFloor": 0,
+  "payCurrency": "USD",
+
+  "roleMatch": "engineer|developer|designer",
+  "locationMatch": "worldwide|anywhere|global",
+  "countryCodes": ["US"],
+
+  "titleBlock": [
+    "\\bintern\\b",
+    "\\btrainee\\b",
+    "\\bfreelance\\b",
+    "part.?time"
+  ],
+
+  "sectorBlock": [],
+
+  "hiringCafeLocation": {
+    "types": ["country"],
+    "address_components": [
+      { "long_name": "United States", "short_name": "US", "types": ["country"] }
+    ],
+    "geometry": { "location": { "lat": 37.09024, "lon": -95.712891 } },
+    "formatted_address": "United States",
+    "workplace_types": ["Remote"],
+    "options": {
+      "flexible_regions": ["anywhere_in_continent", "anywhere_in_world"],
+      "radius": 50,
+      "radius_unit": "miles",
+      "ignore_radius": false
+    },
+    "id": "REPLACE_WITH_THE_ID_HIRINGCAFE_USES_FOR_YOUR_LOCATION"
+  },
+
+  "ycPages": [
+    "https://www.ycombinator.com/jobs/role/engineering",
+    "https://www.ycombinator.com/jobs/location/remote"
+  ]
+}

@@ -1,0 +1,8 @@
+# Your criteria, your history, your results. None of this belongs on GitHub.
+config.json
+blocklist.json
+outreach.json
+out/
+
+node_modules
+.DS_Store

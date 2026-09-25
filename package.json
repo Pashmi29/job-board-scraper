@@ -1,0 +1,14 @@
+{
+  "name": "job-board-scraper",
+  "version": "1.0.0",
+  "private": false,
+  "type": "module",
+  "license": "MIT",
+  "description": "A daily scraper that builds a filtered board of genuinely new, genuinely open job postings.",
+  "scripts": {
+    "daily": "node scrape.mjs"
+  },
+  "dependencies": {
+    "puppeteer-core": "^23.11.1"
+  }
+}
