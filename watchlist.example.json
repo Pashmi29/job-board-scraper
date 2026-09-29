@@ -1,0 +1,5 @@
+[
+  { "company": "Example on Greenhouse", "ats": "greenhouse", "token": "gitlab", "region": "" },
+  { "company": "Example on Lever", "ats": "lever", "token": "spotify", "region": "" },
+  { "company": "Example on Ashby", "ats": "ashby", "token": "posthog", "region": "" }
+]

@@ -1,26 +1,32 @@
 {
-  "_comment": "Copy this to config.json and edit. config.json is gitignored and never leaves your machine.",
+  "_comment": "Copy this to config.json and edit. config.json is gitignored and never leaves your machine. Patterns are case-insensitive regular expressions.",
 
   "chromePath": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
 
   "maxAgeDays": 14,
+  "maxYearsAsked": 10,
   "payFloor": 0,
   "payCurrency": "USD",
 
-  "roleMatch": "engineer|developer|designer",
-  "locationMatch": "worldwide|anywhere|global",
-  "countryCodes": ["US"],
-
-  "titleBlock": [
-    "\\bintern\\b",
-    "\\btrainee\\b",
-    "\\bfreelance\\b",
-    "part.?time"
-  ],
-
+  "roleMatch": "engineer|developer|programmer",
+  "roleBlock": "sales|recruit|intern",
+  "titleBlock": ["\\btrainee\\b", "\\bhourly\\b"],
   "sectorBlock": [],
 
+  "lanes": [
+    { "name": "contract", "match": "\\bfreelance\\b|part.?time|\\bcontract\\b|\\bfractional\\b" }
+  ],
+
+  "target": {
+    "countryCode": "US",
+    "countryName": "United States",
+    "locationText": "united states|\\busa?\\b|new york|san francisco|austin|seattle|boston|chicago",
+    "otherRegionText": "canada|emea|europe|\\buk\\b|united kingdom|latam|brazil|germany|france|india|australia|singapore|japan"
+  },
+
+  "hiringCafeDepartments": ["Software Engineering"],
+  "hiringCafeQueries": ["engineer", "developer"],
   "hiringCafeLocation": {
     "types": ["country"],
     "address_components": [
@@ -37,6 +43,12 @@
     },
     "id": "REPLACE_WITH_THE_ID_HIRINGCAFE_USES_FOR_YOUR_LOCATION"
   },
+
+  "himalayasQueries": ["engineer", "developer"],
+
+  "jobicyGeos": ["usa", "anywhere"],
+  "jobicyIndustry": "dev",
+  "jobicyGeoMatch": "usa|united states|anywhere|worldwide",
 
   "ycPages": [
     "https://www.ycombinator.com/jobs/role/engineering",

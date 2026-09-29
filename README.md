@@ -9,19 +9,34 @@ actually open to you, plus a written reason for everything it threw away.
 
 ## What it does
 
-**Reads five kinds of source.** Three job boards (HiringCafe, Himalayas, Y Combinator) and, through
-their public APIs, any employer's own board on Greenhouse, Lever or Ashby.
+**Reads four job boards and eight kinds of company hiring system.** The boards are HiringCafe,
+Himalayas, Jobicy and Y Combinator. The hiring systems are Greenhouse, Lever, Ashby, Workable,
+SmartRecruiters, Recruitee, Keka and Zoho Recruit (the last two are common with Indian companies and
+rarely reach the big job boards). Companies to watch go in `watchlist.json`, and
+`node tools/probe-ats.mjs <name>` tells you which system a company uses.
+
+**Reads every page, not just the first.** HiringCafe's department filter misses about half the
+relevant roles, so it runs department and keyword searches and pages through all of them.
+Himalayas' plain feed returns only the newest 100 of roughly 96,000 jobs, so it uses the search
+API filtered to your country instead.
+
+**Checks every job-board find against the employer's own page.** Aggregators re-date old postings
+(a 64-day-old job shown as "1 day ago") and sometimes list the wrong countries. For every candidate
+from a job board, the scraper finds the company's own hiring system, reads the real posting date
+and location there, and cuts the job if either fails. Companies confirmed this way are added to
+your watchlist, so the list grows by itself.
 
 **Gets past the bot walls.** HiringCafe blocks plain HTTP clients, so the scraper drives a real
 headless Chrome for that one and uses cheaper direct fetches everywhere else. Y Combinator ships
 its job data inside an Inertia `data-page` island rather than an API, so that gets parsed out of
 the HTML.
 
-**Trusts the employer's date, not the board's.** Each ATS names its publication date differently:
-Greenhouse `updated_at`, Lever `createdAt` in epoch milliseconds, Ashby `publishedAt`. Board
-listings show relative ages like "about 2 months ago", which are parsed back into days. A posting
-with no trustworthy date is cut rather than guessed at, because posting age is the single best
-predictor of whether anyone is still reading applications.
+**Trusts the employer's date, not the board's.** Each system names its publication date
+differently (Greenhouse `first_published`, Lever `createdAt` in epoch milliseconds, Ashby
+`publishedAt`, Keka `publishedOn`, Zoho `Date_Opened`, Himalayas `pubDate` in Unix seconds). A
+job-board posting with no trustworthy date is cut rather than guessed at, because posting age is
+the single best predictor of whether anyone is still reading applications. A posting that is live
+on the company's own site but undated is kept and flagged for a manual date check.
 
 **Deduplicates twice.** Once within a run, by company plus title, because the same job appears on
 several boards. Once across all runs, via `out/seen.json`, so anything that reaches your board is
@@ -59,6 +74,7 @@ Requires Node 18+ and a local Chrome.
 ```bash
 npm install
 cp config.example.json config.json
+cp watchlist.example.json watchlist.json
 ```
 
 Then edit `config.json`. Nothing in `scrape.mjs` needs changing.
@@ -66,20 +82,23 @@ Then edit `config.json`. Nothing in `scrape.mjs` needs changing.
 | Key | What it is |
 |---|---|
 | `maxAgeDays` | how old a posting can be before it is cut |
+| `maxYearsAsked` | cut postings that ask for more years than this |
 | `payFloor` / `payCurrency` | cut anything whose published band tops out below this |
-| `roleMatch` | a regex for the job titles you want |
-| `locationMatch` / `countryCodes` | your region, and how location strings are matched |
-| `titleBlock` | regexes for titles to reject even when everything else fits |
-| `sectorBlock` | industries to skip |
-| `hiringCafeLocation` | HiringCafe's location object for your region |
+| `roleMatch` / `roleBlock` | regexes for the titles you want, and for look-alikes you don't |
+| `titleBlock` / `sectorBlock` | extra title and industry patterns to reject |
+| `lanes` | optional labels for kinds of role (for example contract work) |
+| `target` | your country code and name, how its places appear in location text, and the regions that are not open to you |
+| `hiringCafeDepartments` / `hiringCafeQueries` / `hiringCafeLocation` | what to search on HiringCafe, and its location object for your region |
+| `himalayasQueries` | keywords to search on Himalayas |
+| `jobicyGeos` / `jobicyIndustry` / `jobicyGeoMatch` | Jobicy regions and industry to read, and which region labels count as open to you |
 | `ycPages` | which Y Combinator job pages to read |
 
 ```bash
 npm run daily
 ```
 
-`config.json` is gitignored, along with `blocklist.json`, `outreach.json` and `out/`. Your
-criteria and your history stay on your machine.
+`config.json`, `watchlist.json`, `blocklist.json`, `rejected.json`, `ats-cache.json` and `out/` are
+gitignored. Your criteria and your history stay on your machine.
 
 ## Running it on a schedule
 

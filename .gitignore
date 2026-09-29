@@ -1,6 +1,9 @@
 # Your criteria, your history, your results. None of this belongs on GitHub.
 config.json
 blocklist.json
+rejected.json
+watchlist.json
+ats-cache.json
 outreach.json
 out/
 
