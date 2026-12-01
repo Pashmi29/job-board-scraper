@@ -4,6 +4,7 @@
 // The final judgement (read the ad, decide, write to people) happens after this.
 
 import puppeteer from 'puppeteer-core';
+import { writeBoard } from './tools/board.mjs';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -41,6 +42,19 @@ const OTHER_REGION = re(T.otherRegionText);  // regions that are NOT open to you
 const ANYWHERE_TEXT = /\bapac\b|asia|anywhere|worldwide|global|^\s*remote\s*$/i;
 const OFFICE_ONLY = /on-?site|hybrid|in office/i;
 
+// Remote-only mode: cut anything whose location says office, hybrid, or names a place with no remote wording.
+const REMOTE_ONLY = cfg.remoteOnly === true;
+// Fit scoring: weighted patterns from your resume and the kind of job you want. Title hits count double.
+const FIT = (cfg.fitKeywords || []).map(k => ({ re: re(k.match), w: k.weight ?? 1, label: k.label || k.match }));
+const PREFERRED = (cfg.preferredCompanies || []).map(s => new RegExp('\\b' + s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i'));
+const PREFERRED_BONUS = cfg.preferredCompanyBonus ?? 5;
+// Long enough to score against; trimmed again before it is written out.
+const BODY_CHARS = 5000;
+// Exchange rates into payCurrency: 1 unit of X = FX[X] units of payCurrency. Refreshed at run time if fxAuto is on.
+const FX = { ...(cfg.fxToPayCurrency || {}) };
+const SOURCES_OFF = new Set((cfg.disabledSources || []).map(s => s.toLowerCase()));
+const sourceOn = (name) => !SOURCES_OFF.has(name.toLowerCase());
+
 const WATCHLIST_FILE = join(HERE, 'watchlist.json');     // companies whose own hiring system you read
 const COMPANY_BLOCK_FILE = join(HERE, 'blocklist.json'); // companies already applied to or ruled out
 const REJECTED_FILE = join(HERE, 'rejected.json');       // "company|title" keys you checked by hand and cut
@@ -48,8 +62,76 @@ const ATS_CACHE_FILE = join(HERE, 'ats-cache.json');     // which hiring system 
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const today = () => new Date().toISOString().slice(0, 10);
-const stripHtml = (h) => String(h || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&amp;|&#39;|&quot;/g, ' ').replace(/\s+/g, ' ').trim();
+// Greenhouse sends its HTML escaped (&lt;p&gt;), so unescape the angle brackets before removing tags.
+const stripHtml = (h) => String(h || '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/<[^>]+>/g, ' ')
+  .replace(/&amp;/g, '&').replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&nbsp;|nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
 const wanted = (title) => !!title && ROLE_MATCH.test(title) && !ROLE_BLOCK.test(title);
+
+// Where a remote board's region text leaves you: inside your country, open to anywhere, or gated elsewhere.
+function regionFlags(text) {
+  const s = String(text || '').trim();
+  const inTarget = TARGET_TEXT.test(s);
+  const anywhere = !inTarget && (!s || ANYWHERE_TEXT.test(s)) && !(OTHER_REGION.test(s) && !/apac|asia|anywhere|worldwide|global/i.test(s));
+  return { countries: inTarget ? [T.countryCode] : [], boundless: [], worldwideOk: anywhere, ...(s ? {} : { regionNote: 'The board gives no region. Check it is open to you.' }) };
+}
+
+// true = says remote, false = says office/hybrid or only names a place, null = says nothing.
+function remoteOf(loc) {
+  const s = String(loc || '');
+  if (/hybrid|on-?site|in[- ]office/i.test(s) && !/fully remote|100% remote/i.test(s)) return false;
+  if (/remote|home.?based|work from home|\bwfh\b|anywhere|distributed|worldwide/i.test(s)) return true;
+  return s.trim() && !/unstated/i.test(s) ? false : null;
+}
+
+// Salary to a yearly figure in payCurrency, or null when the period or currency can't be trusted.
+function yearlyInPayCurrency(amount, currency, period) {
+  if (typeof amount !== 'number' || !(amount > 0)) return null;
+  const p = String(period || 'year').toLowerCase();
+  const yearly = /hour/.test(p) ? amount * 2080 : /day/.test(p) ? amount * 260 : /week/.test(p) ? amount * 52 : /month/.test(p) ? amount * 12 : amount;
+  const c = String(currency || '').toUpperCase().trim();
+  if (!c) return null;
+  if (c === String(PAY_CURRENCY).toUpperCase()) return yearly;
+  return FX[c] ? yearly * FX[c] : null;
+}
+
+// Free-text salaries such as "$60k - $80k" or "USD 4,000/month".
+function parseSalaryText(txt) {
+  const s = String(txt || '');
+  if (!/\d/.test(s)) return {};
+  const currency = /₹|inr|lpa|lakh/i.test(s) ? 'INR' : /€|eur/i.test(s) ? 'EUR' : /£|gbp/i.test(s) ? 'GBP' : /\$|usd/i.test(s) ? 'USD' : null;
+  const nums = [...s.matchAll(/(\d+(?:[.,]\d+)*)\s*(k|lpa|lakh)?/gi)].map(m => {
+    let n = parseFloat(m[1].replace(/,/g, ''));
+    if (/k/i.test(m[2] || '')) n *= 1000;
+    if (/lpa|lakh/i.test(m[2] || '')) n *= 100000;
+    return n;
+  }).filter(n => n >= 10);
+  if (!nums.length) return {};
+  const period = /hour|\/hr|per hr/i.test(s) ? 'hour' : /month|\/mo\b/i.test(s) ? 'month' : 'year';
+  return { currency, payMin: Math.min(...nums), payMax: Math.max(...nums), payPeriod: period };
+}
+
+async function refreshFx() {
+  if (!cfg.fxAuto) return;
+  const j = await getJson(`https://open.er-api.com/v6/latest/${encodeURIComponent(PAY_CURRENCY)}`);
+  if (!j || !j.rates) { console.error('Exchange rates unreachable; using fxToPayCurrency from config.'); return; }
+  for (const [c, r] of Object.entries(j.rates)) if (r > 0) FX[c] = 1 / r;
+  console.log(`Exchange rates refreshed (1 USD = ${FX.USD ? FX.USD.toFixed(2) : '?'} ${PAY_CURRENCY}).`);
+}
+
+// How well a role fits you, from the weighted keywords in config. Returns points and what matched.
+function fitOf(j) {
+  const title = String(j.title || '');
+  const body = [j.sector, j.snippet].filter(Boolean).join(' ');
+  let points = 0;
+  const hits = [];
+  for (const k of FIT) {
+    if (k.re.test(title)) { points += k.w * 2; hits.push(k.label); }
+    else if (k.re.test(body)) { points += k.w; hits.push(k.label); }
+  }
+  const preferred = PREFERRED.some(r => r.test(String(j.company || '')));
+  if (preferred) points += PREFERRED_BONUS;
+  return { fit: points, fitWhy: hits, preferred };
+}
 
 async function getJson(url, opts = {}) {
   try {
@@ -99,7 +181,8 @@ async function scrapeHiringCafe(page) {
           countries: v.workplace_countries || [], boundless: v.boundless_workplace_countries || [],
           worldwideOk: !!v.is_workplace_worldwide_ok, cities: v.workplace_cities || [],
           yoe: v.min_industry_and_role_yoe, seniority: v.seniority_level, roleType: v.role_type, commitment: v.commitment,
-          currency: v.listed_compensation_currency, payMin: v.yearly_min_compensation, payMax: v.yearly_max_compensation,
+          currency: v.listed_compensation_currency, payMin: v.yearly_min_compensation, payMax: v.yearly_max_compensation, payPeriod: 'year',
+          remote: /remote/i.test(String(v.workplace_type || '')) ? true : null,
         });
       }
       await sleep(800);
@@ -140,8 +223,11 @@ async function scrapeHimalayas() {
       // The search was already filtered to your country, so an empty restriction list means worldwide.
       worldwideOk: !(j.locationRestrictions || []).length || /worldwide|anywhere|global/i.test((j.locationRestrictions || []).join(' ')),
       cities: [], yoe: j.minYearsExperience ?? null, seniority: j.seniority ? String(j.seniority) : null,
-      roleType: null, commitment: j.employmentType, currency: j.salaryCurrency, payMin: j.minSalary, payMax: j.maxSalary,
-      snippet: String(j.excerpt || stripHtml(j.description)).slice(0, 900),
+      // The currency field is "currency" (not salaryCurrency), and salaries are often monthly, so read salaryPeriod.
+      roleType: null, commitment: j.employmentType, currency: j.currency || j.salaryCurrency, payMin: j.minSalary, payMax: j.maxSalary,
+      payPeriod: j.salaryPeriod || 'year', remote: true,
+      // Full description, not the one-line excerpt, so the fit score has something to read.
+      snippet: String(stripHtml(j.description) || j.excerpt || '').slice(0, BODY_CHARS),
     })).filter(j => j.link && wanted(j.title));
   } catch (e) {
     console.error('Himalayas unreachable:', e.message);
@@ -166,8 +252,8 @@ async function scrapeJobicy() {
         publishedMs: Date.parse(x.pubDate), countries: inTarget ? [T.countryCode] : [], boundless: [], worldwideOk: !inTarget,
         cities: [g], yoe: null, seniority: x.jobLevel, roleType: null,
         commitment: Array.isArray(x.jobType) ? x.jobType.join(' ') : x.jobType,
-        currency: x.salaryCurrency || null, payMin: x.salaryMin || null, payMax: x.salaryMax || null,
-        snippet: stripHtml(x.jobExcerpt || x.jobDescription).slice(0, 900),
+        currency: x.salaryCurrency || null, payMin: x.salaryMin || null, payMax: x.salaryMax || null, payPeriod: x.salaryPeriod || 'year', remote: true,
+        snippet: stripHtml(x.jobExcerpt || x.jobDescription).slice(0, BODY_CHARS),
       });
     }
   }
@@ -201,7 +287,8 @@ async function scrapeYC() {
       const decoded = m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'");
       for (const j of (JSON.parse(decoded).props || {}).jobPostings || []) {
         const loc = j.location || '';
-        if (!ROLE_MATCH.test((j.role || '') + ' ' + (j.prettyRole || '') + ' ' + (j.title || ''))) continue;
+        // roleBlock applies here too (it used to be skipped for YC).
+        if (!ROLE_MATCH.test((j.role || '') + ' ' + (j.prettyRole || '') + ' ' + (j.title || '')) || ROLE_BLOCK.test(j.title || '')) continue;
         // Keep anything in your target country or genuinely location-free; drop "Remote (US)" and the like.
         const inTarget = TARGET_TEXT.test(loc);
         const free = /remote$/i.test(loc.trim()) || loc.trim() === '';
@@ -215,7 +302,7 @@ async function scrapeYC() {
           publishedMs: ageD === null ? null : Date.now() - ageD * 86400000,
           countries: inTarget ? [T.countryCode] : [], boundless: [], worldwideOk: free, cities: [loc],
           yoe: j.minExperience ? parseFloat(String(j.minExperience).replace(/[^0-9.]/g, '')) || null : null,
-          seniority: null, roleType: j.type, commitment: j.type, currency: null, payMin: null, payMax: null,
+          seniority: null, roleType: j.type, commitment: j.type, currency: null, payMin: null, payMax: null, remote: free ? true : remoteOf(loc),
           needsAccount: 'Applying needs a free workatastartup.com account.',
         });
       }
@@ -224,6 +311,151 @@ async function scrapeYC() {
     }
   }
   return out;
+}
+
+// ---- Remotive -----------------------------------------------------------------------
+// Public API, remote jobs only. Their terms ask for a few calls a day at most, which one daily run is.
+async function scrapeRemotive() {
+  const byId = new Map();
+  const calls = [
+    ...(cfg.remotiveCategories || []).map(c => `category=${encodeURIComponent(c)}`),
+    ...(cfg.remotiveSearches || []).map(q => `search=${encodeURIComponent(q)}`),
+  ];
+  for (const qs of calls) {
+    const j = await getJson(`https://remotive.com/api/remote-jobs?${qs}`);
+    for (const x of (j && j.jobs) || []) byId.set(x.id, x);
+  }
+  const rows = [...byId.values()].map(x => ({
+    id: 'rmt-' + x.id, source: 'Remotive', title: x.title, company: x.company_name, companySite: null,
+    sector: x.category, link: x.url, publishedMs: Date.parse(x.publication_date),
+    ...regionFlags(x.candidate_required_location), cities: [x.candidate_required_location || ''],
+    yoe: null, seniority: null, roleType: null, commitment: x.job_type,
+    ...parseSalaryText(x.salary), remote: true,
+    snippet: stripHtml(x.description).slice(0, BODY_CHARS),
+  })).filter(r => wanted(r.title));
+  console.log(`Remotive: ${byId.size} roles, ${rows.length} with wanted titles`);
+  return rows;
+}
+
+// ---- Remote OK ----------------------------------------------------------------------
+// Public JSON feed. The first element is a legal notice, not a job. Salaries are yearly USD.
+async function scrapeRemoteOK() {
+  const byId = new Map();
+  for (const tag of cfg.remoteOkTags || []) {
+    const j = await getJson(`https://remoteok.com/api?tag=${encodeURIComponent(tag)}`);
+    for (const x of Array.isArray(j) ? j : []) if (x && x.id && x.position) byId.set(x.id, x);
+    await sleep(1500);
+  }
+  const rows = [...byId.values()].map(x => ({
+    id: 'rok-' + x.id, source: 'Remote OK', title: x.position, company: x.company, companySite: null,
+    sector: (x.tags || []).join(', '), link: x.url || x.apply_url,
+    publishedMs: x.epoch ? x.epoch * 1000 : Date.parse(x.date),
+    ...regionFlags(x.location), cities: [x.location || ''],
+    yoe: null, seniority: null, roleType: null, commitment: null,
+    currency: x.salary_min || x.salary_max ? 'USD' : null, payMin: x.salary_min || null, payMax: x.salary_max || null, payPeriod: 'year',
+    remote: true, snippet: stripHtml(x.description).slice(0, BODY_CHARS),
+  })).filter(r => wanted(r.title));
+  console.log(`Remote OK: ${byId.size} roles, ${rows.length} with wanted titles`);
+  return rows;
+}
+
+// ---- We Work Remotely -----------------------------------------------------------------
+// RSS feeds per category. The item title is "Company: Job title"; <region> says who can apply.
+async function scrapeWWR() {
+  const rows = [];
+  for (const feed of cfg.wwrFeeds || []) {
+    let xml = '';
+    try { xml = await (await fetch(feed, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(25000) })).text(); } catch { console.error('We Work Remotely unreachable:', feed); continue; }
+    const unescape = (s) => s.replace(/&amp;/g, '&').replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"');
+    const tag = (item, name) => { const m = item.match(new RegExp(`<${name}>(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?</${name}>`)); return m ? unescape(m[1].trim()) : ''; };
+    for (const item of xml.split('<item>').slice(1)) {
+      const full = tag(item, 'title');
+      const cut = full.indexOf(':');
+      const company = cut > 0 ? full.slice(0, cut).trim() : '';
+      const title = cut > 0 ? full.slice(cut + 1).trim() : full;
+      const region = tag(item, 'region');
+      const link = tag(item, 'link') || tag(item, 'guid');
+      rows.push({
+        id: 'wwr-' + link.replace(/^.*\/remote-jobs\//, ''), source: 'We Work Remotely', title, company, companySite: null,
+        sector: tag(item, 'category'), link, publishedMs: Date.parse(tag(item, 'pubDate')),
+        ...regionFlags(/anywhere in the world/i.test(region) ? 'Anywhere' : region), cities: [region],
+        yoe: null, seniority: null, roleType: null, commitment: tag(item, 'type') || null,
+        currency: null, payMin: null, payMax: null, remote: true,
+        snippet: stripHtml(tag(item, 'description').replace(/&lt;/g, '<').replace(/&gt;/g, '>')).slice(0, BODY_CHARS),
+      });
+    }
+  }
+  const kept = rows.filter(r => wanted(r.title));
+  console.log(`We Work Remotely: ${rows.length} roles, ${kept.length} with wanted titles`);
+  return kept;
+}
+
+// ---- Hiring posts (LinkedIn and elsewhere) ---------------------------------------------
+// Nothing here logs in to LinkedIn or reads it with your account: automated reading of LinkedIn breaks its
+// User Agreement (section 8.2) and gets accounts restricted. Two safe routes instead:
+//  1. posts-inbox.txt: paste posts you saw (text plus link), separated by a line with just ---.
+//     Optional first line "date: 2026-12-01" if the post is older than today.
+//  2. A search engine's index of public LinkedIn posts, through the Brave Search API (your own key in
+//     config "braveApiKey" or the BRAVE_API_KEY environment variable). This only reads search results.
+const POSTS_INBOX_FILE = join(HERE, 'posts-inbox.txt');
+const shortHash = (s) => { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.charCodeAt(0)) | 0; return (h >>> 0).toString(36); };
+
+function postRow({ text, link, source, publishedMs, company }) {
+  const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  // Use the line that names the role as the title; posts rarely have a clean one.
+  const sentences = lines.flatMap(l => l.split(/(?<=[.!?|•])\s+/)).map(s => s.trim()).filter(Boolean);
+  const titleLine = sentences.find(s => ROLE_MATCH.test(s) && s.length < 160) || sentences[0] || 'Hiring post';
+  const all = lines.join(' ');
+  const mentionsRemote = /remote|work from home|\bwfh\b|anywhere/i.test(all);
+  const officeOnly = /hybrid|on-?site|work from office|\bwfo\b/i.test(all) && !mentionsRemote;
+  const companyGuess = company || (all.match(/\b(?:at|@|join)\s+([A-Z][\w&.\- ]{1,40}?)(?=[\s,.!:]|$)/) || [])[1] || 'Hiring post';
+  const yrs = all.match(/(\d{1,2})\s*\+?\s*(?:-|to)?\s*\d{0,2}\s*(?:years|yrs)/i);
+  return {
+    id: 'post-' + shortHash(link || all.slice(0, 300)), source, title: titleLine.slice(0, 150), company: companyGuess.trim(),
+    companySite: null, sector: null, link: link || '', publishedMs,
+    ...regionFlags(TARGET_TEXT.test(all) ? T.countryName : (OTHER_REGION.test(all) && !mentionsRemote ? all.slice(0, 200) : '')),
+    cities: [], yoe: yrs ? Number(yrs[1]) : null,
+    seniority: null, roleType: null, commitment: null, ...parseSalaryText((all.match(/[^.]{0,40}(?:₹|inr|lpa|lakh|ctc|\$|usd)[^.]{0,40}/i) || [''])[0]),
+    remote: officeOnly ? false : mentionsRemote ? true : null, snippet: all.slice(0, BODY_CHARS),
+    postNote: 'From a post, not a job board: check the role is still open and how to apply.',
+  };
+}
+
+async function scrapePostsInbox() {
+  if (!existsSync(POSTS_INBOX_FILE)) return [];
+  const raw = readFileSync(POSTS_INBOX_FILE, 'utf8');
+  const rows = [];
+  for (const block of raw.split(/^\s*---\s*$/m)) {
+    const text = block.trim();
+    if (!text || /^#/.test(text)) continue;
+    const dateLine = text.match(/^date:\s*(\d{4}-\d{2}-\d{2})/im);
+    const link = (text.match(/https?:\/\/\S+/) || [])[0] || '';
+    const body = text.replace(/^date:.*$/im, '').replace(/https?:\/\/\S+/g, ' ');
+    // Undated posts count as today's, since you pasted them while they were in front of you.
+    rows.push(postRow({ text: body, link, source: 'Posts inbox', publishedMs: dateLine ? Date.parse(dateLine[1]) : Date.now() }));
+  }
+  console.log(`Posts inbox: ${rows.length} posts read`);
+  return rows;
+}
+
+async function scrapeLinkedInPostsViaSearch() {
+  const key = process.env.BRAVE_API_KEY || cfg.braveApiKey;
+  const queries = cfg.linkedinPostQueries || [];
+  if (!queries.length) return [];
+  if (!key) { console.log('LinkedIn posts via search: skipped (no braveApiKey set).'); return []; }
+  const byUrl = new Map();
+  for (const q of queries) {
+    const j = await getJson(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(q)}&freshness=${cfg.linkedinPostFreshness || 'pw'}&count=20`,
+      { headers: { accept: 'application/json', 'x-subscription-token': key } });
+    for (const r of (j && j.web && j.web.results) || []) if (/linkedin\.com\/(posts|feed)/.test(r.url)) byUrl.set(r.url, r);
+    await sleep(1100);
+  }
+  const rows = [...byUrl.values()].map(r => postRow({
+    text: stripHtml(`${r.title}\n${r.description || ''}\n${(r.extra_snippets || []).join('\n')}`), link: r.url,
+    source: 'LinkedIn post (via search)', publishedMs: r.page_age ? Date.parse(r.page_age) : Date.now(),
+  })).filter(r => ROLE_MATCH.test(r.snippet) && !ROLE_BLOCK.test(r.title));
+  console.log(`LinkedIn posts via search: ${byUrl.size} posts found, ${rows.length} about roles you want`);
+  return rows;
 }
 
 // ---- Company hiring systems, read directly ---------------------------------------
@@ -236,17 +468,17 @@ async function readBoard({ company, ats, token, region }) {
   if (ats === 'greenhouse') {
     const j = await getJson(`https://boards-api.greenhouse.io/v1/boards/${token}/jobs?content=true`);
     for (const x of (j && j.jobs) || []) push({ id: `gh-${token}-${x.id}`, title: x.title, link: x.absolute_url, loc: (x.location || {}).name || '',
-      publishedMs: Date.parse(x.first_published || x.updated_at), snippet: stripHtml(x.content).slice(0, 900) });
+      publishedMs: Date.parse(x.first_published || x.updated_at), snippet: stripHtml(x.content).slice(0, BODY_CHARS) });
   } else if (ats === 'lever') {
     const j = await getJson(`https://api.lever.co/v0/postings/${token}?mode=json`);
     for (const x of Array.isArray(j) ? j : []) push({ id: `lv-${token}-${x.id}`, title: x.text, link: x.hostedUrl,
       loc: [x.categories && x.categories.location, ...(((x.categories || {}).allLocations) || []), x.workplaceType].filter(Boolean).join(', '),
-      publishedMs: x.createdAt, commitment: x.categories && x.categories.commitment, snippet: String(x.descriptionPlain || '').slice(0, 900) });
+      publishedMs: x.createdAt, commitment: x.categories && x.categories.commitment, snippet: String(x.descriptionPlain || '').slice(0, BODY_CHARS) });
   } else if (ats === 'ashby') {
     const j = await getJson(`https://api.ashbyhq.com/posting-api/job-board/${token}`);
     for (const x of (j && j.jobs) || []) push({ id: `ab-${token}-${x.id}`, title: x.title, link: x.jobUrl,
       loc: [x.location, ...((x.secondaryLocations || []).map(a => a.location)), x.isRemote ? 'Remote' : '', x.workplaceType].filter(Boolean).join(', '),
-      publishedMs: Date.parse(x.publishedAt), commitment: x.employmentType, snippet: String(x.descriptionPlain || stripHtml(x.descriptionHtml)).slice(0, 900) });
+      publishedMs: Date.parse(x.publishedAt), commitment: x.employmentType, snippet: String(x.descriptionPlain || stripHtml(x.descriptionHtml)).slice(0, BODY_CHARS) });
   } else if (ats === 'workable') {
     const j = await getJson(`https://apply.workable.com/api/v3/accounts/${token}/jobs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
     for (const x of (j && j.results) || []) push({ id: `wk-${token}-${x.shortcode}`, title: x.title, link: `https://apply.workable.com/${token}/j/${x.shortcode}/`,
@@ -269,7 +501,7 @@ async function readBoard({ company, ats, token, region }) {
       push({ id: `kk-${token}-${x.id}`, title: x.title, link: `https://${token}.keka.com/careers/jobdetails/${x.id}`,
         // Keka often leaves location empty; flag it rather than guess.
         loc: locs.join('; ') || 'location unstated', publishedMs: Date.parse(x.publishedOn),
-        commitment: String(x.jobType ?? ''), snippet: stripHtml(x.description).slice(0, 900) });
+        commitment: String(x.jobType ?? ''), snippet: stripHtml(x.description).slice(0, BODY_CHARS) });
     }
   } else if (ats === 'zoho') {
     // Zoho Recruit: token is the full host, e.g. acme.zohorecruit.in.
@@ -283,13 +515,13 @@ async function readBoard({ company, ats, token, region }) {
       const title = x.Posting_Title || x.Job_Opening_Name;
       push({ id: `zr-${token}-${x.id}`, title, link: `https://${token}/jobs/Careers/${x.id}/${String(title || '').replace(/[^A-Za-z0-9]+/g, '-')}`,
         loc: [x.City, x.State, x.Country, x.Remote_Job ? 'Remote' : ''].filter(Boolean).join(', '),
-        publishedMs: Date.parse(x.Date_Opened), commitment: x.Job_Type, snippet: stripHtml(x.Job_Description).slice(0, 900) });
+        publishedMs: Date.parse(x.Date_Opened), commitment: x.Job_Type, snippet: stripHtml(x.Job_Description).slice(0, BODY_CHARS) });
     }
   } else if (ats === 'recruitee') {
     const j = await getJson(`https://${token}.recruitee.com/api/offers/`);
     for (const x of (j && j.offers) || []) push({ id: `rc-${token}-${x.id}`, title: x.title, link: x.careers_url,
       loc: [x.location, x.country, x.remote ? 'Remote' : ''].filter(Boolean).join(', '),
-      publishedMs: Date.parse(x.published_at), commitment: x.employment_type_code, snippet: stripHtml(x.description).slice(0, 900) });
+      publishedMs: Date.parse(x.published_at), commitment: x.employment_type_code, snippet: stripHtml(x.description).slice(0, BODY_CHARS) });
   }
   return rows;
 }
@@ -310,7 +542,7 @@ async function scrapeWatchlist() {
       if (OFFICE_ONLY.test(r.loc) && !/remote/i.test(r.loc)) continue;
       const inTarget = TARGET_TEXT.test(r.loc);
       const anywhere = !inTarget && ANYWHERE_TEXT.test(r.loc) && !(OTHER_REGION.test(r.loc) && !/apac|asia|anywhere|worldwide|global/i.test(r.loc));
-      out.push({ ...r, countries: inTarget ? [T.countryCode] : [], boundless: [], worldwideOk: anywhere });
+      out.push({ ...r, countries: inTarget ? [T.countryCode] : [], boundless: [], worldwideOk: anywhere, remote: remoteOf(r.loc) });
     }
   }
   console.log(`Company boards: ${list.length} checked, ${out.length} wanted roles, no answer from: ${failed.join(', ') || 'none'}`);
@@ -329,15 +561,20 @@ async function findAts(company, cache) {
   if (!key) return null;
   if (key in cache) return cache[key];
   const base = key.replace(/\b(inc|llc|ltd|gmbh|limited|corporation|corp|technologies|technology|labs|pvt|private)\b\.?/g, '').trim();
-  const variants = [...new Set([base.replace(/[^a-z0-9]/g, ''), base.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), key.replace(/[^a-z0-9]/g, '')])].filter(Boolean);
-  let found = null;
+  // Lever and Greenhouse names can be case-sensitive (Sprinto's board is "Sprinto", not "sprinto"), so try the
+  // company's own capitalisation too.
+  const asWritten = String(company).replace(/\b(Inc|LLC|Ltd|GmbH|Limited|Corporation|Corp|Pvt|Private)\b\.?/g, '').replace(/[^A-Za-z0-9]/g, '');
+  const variants = [...new Set([base.replace(/[^a-z0-9]/g, ''), base.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), key.replace(/[^a-z0-9]/g, ''), asWritten])].filter(Boolean);
+  // Try every system and name variant at once (it used to try them one by one, which took minutes per company),
+  // then take the first hit in the same priority order as before.
+  const tries = [];
   for (const ats of ['greenhouse', 'lever', 'ashby', 'recruitee', 'workable', 'smartrecruiters', 'keka', 'zoho']) {
     const tokens = ats === 'zoho' ? variants.flatMap(v => [`${v}.zohorecruit.in`, `${v}.zohorecruit.com`]) : variants;
-    for (const token of tokens) {
-      if ((await readBoard({ company, ats, token, region: 'auto' })).length) { found = { ats, token }; break; }
-    }
-    if (found) break;
+    for (const token of tokens) tries.push({ ats, token });
   }
+  const hits = await Promise.all(tries.map(async t => (await readBoard({ company, ats: t.ats, token: t.token, region: 'auto' })).length > 0));
+  const i = hits.indexOf(true);
+  const found = i >= 0 ? tries[i] : null;
   cache[key] = found;
   return found;
 }
@@ -348,26 +585,35 @@ async function verifyAtSource(candidates) {
   const watchKeys = new Set(watch.map(w => w.ats + '|' + w.token));
   const kept = [], cut = [];
   let checked = 0, confirmed = 0, added = 0;
-  for (const c of candidates) {
-    if (!/HiringCafe|Himalayas|Jobicy/.test(c.source)) { kept.push(c); continue; }
+  // Several companies at a time; the same company is looked up once even if it has several jobs.
+  const lookups = new Map();
+  const lookup = (company) => { const k = (company || '').toLowerCase().trim(); if (!lookups.has(k)) lookups.set(k, findAts(company, cache)); return lookups.get(k); };
+  const BATCH = 4;
+  for (let b = 0; b < candidates.length; b += BATCH) await Promise.all(candidates.slice(b, b + BATCH).map(c => checkOne(c)));
+  async function checkOne(c) {
+    if (!/HiringCafe|Himalayas|Jobicy|Remotive|Remote OK|We Work Remotely/.test(c.source)) { kept.push(c); return; }
     checked++;
-    const ats = await findAts(c.company, cache);
-    if (!ats) { kept.push({ ...c, sourceCheck: 'Employer board not found; date and location are the aggregator\'s, treat as unverified.' }); continue; }
+    const ats = await lookup(c.company);
+    if (!ats) { kept.push({ ...c, sourceCheck: 'Employer board not found; date and location are the aggregator\'s, treat as unverified.' }); return; }
     const rows = await readBoard({ company: c.company, ...ats, region: 'auto' });
     const t = normTitle(c.title);
     const match = rows.find(r => normTitle(r.title) === t) || rows.find(r => normTitle(r.title).includes(t) || t.includes(normTitle(r.title)));
     // A missing match may mean closed, or that the name led to a different company's board. Keep it, flagged.
-    if (!match) { kept.push({ ...c, sourceCheck: `Not found on the ${ats.ats} board named "${ats.token}"; it may be closed, or that board may belong to a different company. Check by hand.` }); continue; }
+    if (!match) { kept.push({ ...c, sourceCheck: `Not found on the ${ats.ats} board named "${ats.token}"; it may be closed, or that board may belong to a different company. Check by hand.` }); return; }
     confirmed++;
     if (!watchKeys.has(ats.ats + '|' + ats.token)) { watch.push({ company: c.company, ats: ats.ats, token: ats.token, region: 'auto' }); watchKeys.add(ats.ats + '|' + ats.token); added++; }
     const realAge = ageDays(match.publishedMs);
-    if (realAge !== null && realAge > MAX_AGE_DAYS) { cut.push({ company: c.company, title: c.title, why: `${c.source} showed it as new, but ${c.company}'s own board says posted ${realAge} days ago.` }); continue; }
+    if (realAge !== null && realAge > MAX_AGE_DAYS) { cut.push({ company: c.company, title: c.title, why: `${c.source} showed it as new, but ${c.company}'s own board says posted ${realAge} days ago.` }); return; }
     const loc = match.loc || '';
     // Only cut on an explicit gate like "Remote - US" or "Remote (EMEA)". Some systems put the
     // head-office country in the location even for roles open worldwide.
-    const gated = (/remote\s*[-–(:]\s*(us|usa|united states|canada|emea|europe|uk|united kingdom|north america|namer|amer|americas|latam|india|apac)\b/i.test(loc) && !TARGET_TEXT.test(loc))
-      || (!/remote/i.test(loc) && OTHER_REGION.test(loc) && !TARGET_TEXT.test(loc));
-    if (loc && gated) { cut.push({ company: c.company, title: c.title, why: `${c.source} said open to you, but the employer's page says "${loc.slice(0, 80)}".` }); continue; }
+    // Gated = names a region that isn't yours and nothing open. This now also catches "United States - Remote" and
+    // "US - Remote" (the old pattern only caught "Remote - US"), and no longer treats APAC as a gate.
+    const gated = OTHER_REGION.test(loc) && !TARGET_TEXT.test(loc) && !/apac|asia|anywhere|worldwide|global/i.test(loc);
+    if (loc && gated) { cut.push({ company: c.company, title: c.title, why: `${c.source} said open to you, but the employer's page says "${loc.slice(0, 80)}".` }); return; }
+    // Remote boards sometimes list hybrid jobs. Trust the employer's page, but only an explicit office word, since
+    // many employers put a city on roles that are fully remote.
+    if (REMOTE_ONLY && /hybrid|on-?site|in[- ]office/i.test(loc) && !/remote/i.test(loc)) { cut.push({ company: c.company, title: c.title, why: `${c.source} listed it as remote, but the employer's page says "${loc.slice(0, 80)}".` }); return; }
     kept.push({ ...c, link: match.link || c.link, ageDays: realAge ?? c.ageDays, loc, snippet: match.snippet || c.snippet, sourceCheck: `Confirmed on ${c.company}'s own ${ats.ats} board.` });
   }
   writeFileSync(ATS_CACHE_FILE, JSON.stringify(cache, null, 1));
@@ -410,11 +656,17 @@ function judge(j, seen, companyBlock, rejected) {
   const hitBlock = TITLE_BLOCK.find(r => r.test(t));
   if (hitBlock) return { cut: `Title is outside your targets (${hitBlock.source.replace(/\\b|\(|\)|\?|\:/g, '')}).` };
   if (j.sector && SECTOR_BLOCK.some(r => r.test(j.sector))) return { cut: `Sector is one you ruled out (${j.sector}).` };
+  const commitment = Array.isArray(j.commitment) ? j.commitment.join(' ') : String(j.commitment || '');
+  if (cfg.commitmentBlock && commitment && re(cfg.commitmentBlock).test(commitment)) return { cut: `Employment type is one you ruled out (${commitment}).` };
+  if (REMOTE_ONLY && j.remote === false) return { cut: `Not remote (location says "${String(j.loc || j.cities?.join(', ') || '').slice(0, 60)}").` };
   if (typeof j.yoe === 'number' && j.yoe > (cfg.maxYearsAsked ?? 10)) return { cut: `Asks for ${j.yoe} years.` };
-  if (j.currency === PAY_CURRENCY && typeof j.payMax === 'number' && j.payMax > 0 && j.payMax < PAY_FLOOR) {
-    return { cut: `Published band tops out at ${j.payMax} ${PAY_CURRENCY}, below your floor.` };
+  // Pay floor works across currencies and periods now (it used to compare only same-currency yearly figures,
+  // so a monthly USD band or an EUR band was never checked).
+  const top = yearlyInPayCurrency(j.payMax || j.payMin, j.currency, j.payPeriod);
+  if (PAY_FLOOR > 0 && top !== null && top < PAY_FLOOR) {
+    return { cut: `Published pay tops out at about ${Math.round(top).toLocaleString('en-IN')} ${PAY_CURRENCY} a year, below your floor.` };
   }
-  return { keep: true, age, dateUnknown: age === null, lane: laneOf(t, Array.isArray(j.commitment) ? j.commitment.join(' ') : j.commitment) };
+  return { keep: true, age, dateUnknown: age === null, payYearly: top, lane: laneOf(t, Array.isArray(j.commitment) ? j.commitment.join(' ') : j.commitment) };
 }
 
 async function main() {
@@ -423,21 +675,30 @@ async function main() {
   const companyBlock = loadJson(COMPANY_BLOCK_FILE, []);
   const rejected = new Set(loadJson(REJECTED_FILE, []).map(k => k.toLowerCase().trim()));
 
+  await refreshFx();
   let rows = [];
-  let browser;
-  try {
-    browser = await puppeteer.launch({ executablePath: CHROME, headless: true, protocolTimeout: 120000,
-      args: ['--no-sandbox', '--disable-blink-features=AutomationControlled'] });
-    const page = await browser.newPage();
-    await page.setUserAgent(UA);
-    rows = await scrapeHiringCafe(page);
-  } catch (e) {
-    console.error('HiringCafe skipped:', e.message);
-  } finally {
-    if (browser) await browser.close().catch(() => {});
+  // HiringCafe needs a headless Chrome. Leave it out with "disabledSources": ["hiringcafe"].
+  if (sourceOn('hiringcafe') && ((cfg.hiringCafeDepartments || []).length || (cfg.hiringCafeQueries || []).length)) {
+    let browser;
+    try {
+      browser = await puppeteer.launch({ executablePath: CHROME, headless: true, protocolTimeout: 120000,
+        args: ['--no-sandbox', '--disable-blink-features=AutomationControlled'] });
+      const page = await browser.newPage();
+      await page.setUserAgent(UA);
+      rows = await scrapeHiringCafe(page);
+    } catch (e) {
+      console.error('HiringCafe skipped:', e.message);
+    } finally {
+      if (browser) await browser.close().catch(() => {});
+    }
   }
-  const [him, yc, boards, jcy] = await Promise.all([scrapeHimalayas(), scrapeYC(), scrapeWatchlist(), scrapeJobicy()]);
-  rows = rows.concat(him, yc, boards, jcy);
+  const run = (name, fn) => sourceOn(name) ? fn().catch(e => { console.error(`${name} failed:`, e.message); return []; }) : Promise.resolve([]);
+  const fetched = await Promise.all([
+    run('himalayas', scrapeHimalayas), run('yc', scrapeYC), run('watchlist', scrapeWatchlist), run('jobicy', scrapeJobicy),
+    run('remotive', scrapeRemotive), run('remoteok', scrapeRemoteOK), run('wwr', scrapeWWR),
+    run('postsinbox', scrapePostsInbox), run('linkedinsearch', scrapeLinkedInPostsViaSearch),
+  ]);
+  rows = rows.concat(...fetched);
 
   // Deduplicate by company plus title: the same job appears on several boards.
   const byKey = new Map();
@@ -451,14 +712,23 @@ async function main() {
   let cut = [];
   for (const j of unique) {
     const verdict = judge(j, seen, companyBlock, rejected);
-    if (verdict.keep) passed.push({ ...j, ageDays: verdict.age, lane: verdict.lane,
+    if (verdict.keep) passed.push({ ...j, ageDays: verdict.age, lane: verdict.lane, payYearly: verdict.payYearly,
       ...(verdict.dateUnknown ? { sourceCheck: 'Live on the company board but it shows no posting date. Check the date on the page before applying.' } : {}) });
     else cut.push({ company: j.company, title: j.title, why: verdict.cut });
   }
   const checkedAtSource = await verifyAtSource(passed);
-  const candidates = checkedAtSource.kept;
+  let candidates = checkedAtSource.kept.map(c => ({ ...c, ...fitOf(c) }));
   cut = cut.concat(checkedAtSource.cut);
-  candidates.sort((a, b) => (a.ageDays ?? 99) - (b.ageDays ?? 99));
+  // An optional minimum fit, so weak matches go to the cut list (with a reason) instead of the board.
+  const minFit = cfg.minFit ?? 0;
+  // Posts you pasted yourself always stay on the board, whatever their score.
+  const keepAnyway = (c) => c.source === 'Posts inbox';
+  for (const c of candidates.filter(c => c.fit < minFit && !keepAnyway(c))) cut.push({ company: c.company, title: c.title, why: `Fit score ${c.fit} is below your minimum of ${minFit}.` });
+  candidates = candidates.filter(c => c.fit >= minFit || keepAnyway(c));
+  // Best fit first; newest first among equals. Contract and other lanes after the main lane.
+  candidates.sort((a, b) => (a.lane === 'main' ? 0 : 1) - (b.lane === 'main' ? 0 : 1) || b.fit - a.fit || (a.ageDays ?? 99) - (b.ageDays ?? 99));
+  // The long text was only for scoring; keep the written file readable.
+  candidates = candidates.map(c => ({ ...c, snippet: c.snippet ? String(c.snippet).slice(0, 600) : c.snippet }));
 
   const payload = {
     date: today(), scanned: unique.length, kept: candidates.length, cutCount: cut.length, candidates, cut,
@@ -466,6 +736,17 @@ async function main() {
   };
   const file = join(OUT, today() + '.json');
   writeFileSync(file, JSON.stringify(payload, null, 2));
+  // The same board as a spreadsheet you can open in Excel (UTF-8 with BOM so ₹ and accents survive).
+  const csvCell = (v) => { const s = Array.isArray(v) ? v.join('; ') : v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  const lakh = (n) => typeof n === 'number' ? (n / 100000).toFixed(1) : '';
+  const header = ['Fit', 'Preferred employer', 'Company', 'Title', 'Lane', 'Days old', 'Where', `Top of pay band (${PAY_CURRENCY === 'INR' ? 'lakh INR/yr' : PAY_CURRENCY + '/yr'})`, 'Why it fits', 'Source', 'Check', 'Link'];
+  const lines = candidates.map(c => [c.fit, c.preferred ? 'yes' : '', c.company, c.title, c.lane, c.ageDays ?? '', c.loc || (c.cities || []).join(', ') || (c.worldwideOk ? 'Anywhere' : c.countries.join(', ')),
+    PAY_CURRENCY === 'INR' ? lakh(c.payYearly) : (c.payYearly ? Math.round(c.payYearly) : ''), c.fitWhy, c.source, [c.sourceCheck, c.regionNote, c.needsAccount, c.postNote].filter(Boolean).join(' '), c.link].map(csvCell).join(','));
+  const csvFile = join(OUT, today() + '.csv');
+  writeFileSync(csvFile, '﻿' + [header.join(','), ...lines].join('\r\n'));
+  console.log(`Spreadsheet: ${csvFile}`);
+  // The readable page with clickable links, your hand checks (reviewed.json) first.
+  console.log(`Board (open this): ${writeBoard(today())}`);
   // Only jobs actually handed to you count as seen. Cut jobs stay eligible, so a
   // filter change can bring them back.
   writeFileSync(SEEN_FILE, JSON.stringify([...seen, ...candidates.map(u => u.id)].slice(-4000), null, 2));

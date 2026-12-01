@@ -4,10 +4,23 @@
   "chromePath": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
 
+  "disabledSources": [],
+
   "maxAgeDays": 14,
   "maxYearsAsked": 10,
   "payFloor": 0,
   "payCurrency": "USD",
+  "fxAuto": true,
+  "fxToPayCurrency": { "EUR": 1.08, "GBP": 1.27, "CAD": 0.72, "INR": 0.0113 },
+  "remoteOnly": false,
+  "minFit": 0,
+
+  "fitKeywords": [
+    { "label": "Python", "match": "python", "weight": 3 },
+    { "label": "Remote-first", "match": "remote.first|distributed team", "weight": 1 }
+  ],
+  "preferredCompanies": ["GitLab", "Canonical"],
+  "preferredCompanyBonus": 5,
 
   "roleMatch": "engineer|developer|programmer",
   "roleBlock": "sales|recruit|intern",
@@ -49,6 +62,15 @@
   "jobicyGeos": ["usa", "anywhere"],
   "jobicyIndustry": "dev",
   "jobicyGeoMatch": "usa|united states|anywhere|worldwide",
+
+  "braveApiKey": "",
+  "linkedinPostFreshness": "pw",
+  "linkedinPostQueries": ["site:linkedin.com/posts hiring \"software engineer\" remote"],
+
+  "remotiveCategories": ["software-dev"],
+  "remotiveSearches": [],
+  "remoteOkTags": ["dev"],
+  "wwrFeeds": ["https://weworkremotely.com/categories/remote-programming-jobs.rss"],
 
   "ycPages": [
     "https://www.ycombinator.com/jobs/role/engineering",

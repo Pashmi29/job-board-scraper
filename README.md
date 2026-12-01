@@ -9,8 +9,9 @@ actually open to you, plus a written reason for everything it threw away.
 
 ## What it does
 
-**Reads four job boards and eight kinds of company hiring system.** The boards are HiringCafe,
-Himalayas, Jobicy and Y Combinator. The hiring systems are Greenhouse, Lever, Ashby, Workable,
+**Reads seven job boards and eight kinds of company hiring system.** The boards are HiringCafe,
+Himalayas, Jobicy, Remotive, Remote OK, We Work Remotely and Y Combinator. Any of them can be
+switched off with `disabledSources`. The hiring systems are Greenhouse, Lever, Ashby, Workable,
 SmartRecruiters, Recruitee, Keka and Zoho Recruit (the last two are common with Indian companies and
 rarely reach the big job boards). Companies to watch go in `watchlist.json`, and
 `node tools/probe-ats.mjs <name>` tells you which system a company uses.
@@ -42,6 +43,23 @@ on the company's own site but undated is kept and flagged for a manual date chec
 several boards. Once across all runs, via `out/seen.json`, so anything that reaches your board is
 new to you and you never re-read the same listing.
 
+**Reads hiring posts, safely.** Many roles are only announced in a post. The scraper never logs in to
+LinkedIn or reads it with your account (that breaks LinkedIn's User Agreement and gets accounts
+restricted). Instead: paste posts you see into `posts-inbox.txt` (text and link, `---` between posts)
+and they are scored like any other job; and, if you add a Brave Search API key (`braveApiKey`), it
+searches the public web index for recent `linkedin.com/posts` hiring posts using `linkedinPostQueries`.
+
+**Ranks what is left by fit.** Each kept role gets a fit score from weighted keywords you set
+(`fitKeywords`), with title matches counting double and a bonus for employers you'd prefer
+(`preferredCompanies`). The board is sorted best fit first and says which keywords matched.
+
+**Checks pay in your currency.** Published bands are turned into a yearly figure (Himalayas and
+Jobicy often publish monthly or hourly pay) and converted to your currency with that day's
+exchange rate, then compared with your floor.
+
+**Remote only, if you want.** With `remoteOnly` on, anything that says hybrid, on-site, or only
+names a city is cut, with the reason.
+
 **Says why it cut things.** Every rejected posting is recorded with a plain-English reason
 ("Posted 41 days ago", "Location gate does not include your target region"). If the board comes
 back thin, you can see whether the market is quiet or your filters are too tight.
@@ -51,7 +69,9 @@ sources still run. It never returns a partial board that looks like a complete o
 
 ## Output
 
-`out/<date>.json`
+`out/<date>.csv` opens in Excel: fit score, company, title, age, location, pay, why it fits, and the link.
+
+`out/<date>.json` has everything, including the cut list:
 
 ```json
 {
@@ -77,13 +97,23 @@ cp config.example.json config.json
 cp watchlist.example.json watchlist.json
 ```
 
+On Windows (PowerShell), use `Copy-Item` instead of `cp`, and set `chromePath` to
+`C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe`. Chrome is only needed for HiringCafe.
+
 Then edit `config.json`. Nothing in `scrape.mjs` needs changing.
 
 | Key | What it is |
 |---|---|
+| `disabledSources` | sources to skip: `hiringcafe`, `himalayas`, `jobicy`, `remotive`, `remoteok`, `wwr`, `yc`, `watchlist` |
 | `maxAgeDays` | how old a posting can be before it is cut |
 | `maxYearsAsked` | cut postings that ask for more years than this |
-| `payFloor` / `payCurrency` | cut anything whose published band tops out below this |
+| `payFloor` / `payCurrency` | cut anything whose published band tops out below this (yearly, in `payCurrency`) |
+| `fxAuto` / `fxToPayCurrency` | fetch today's exchange rates, with fallback rates if that fails |
+| `remoteOnly` | cut anything that is not explicitly remote |
+| `commitmentBlock` | cut by employment type, e.g. `contract\|freelance\|part.?time` |
+| `fitKeywords` / `preferredCompanies` / `preferredCompanyBonus` / `minFit` | how roles are scored and ranked, and the lowest score to keep |
+| `remotiveCategories` / `remotiveSearches` / `remoteOkTags` / `wwrFeeds` | what to read on Remotive, Remote OK and We Work Remotely |
+| `braveApiKey` / `linkedinPostQueries` / `linkedinPostFreshness` | optional: find public LinkedIn hiring posts through Brave Search (`pd` day, `pw` week, `pm` month). Or set the `BRAVE_API_KEY` environment variable |
 | `roleMatch` / `roleBlock` | regexes for the titles you want, and for look-alikes you don't |
 | `titleBlock` / `sectorBlock` | extra title and industry patterns to reject |
 | `lanes` | optional labels for kinds of role (for example contract work) |

@@ -5,6 +5,8 @@ rejected.json
 watchlist.json
 ats-cache.json
 outreach.json
+posts-inbox.txt
+reviewed.json
 out/
 
 node_modules
