@@ -269,6 +269,7 @@ function relativeAgeToDays(txt) {
   const s = String(txt).toLowerCase();
   const n = parseFloat(s.replace(/[^0-9.]/g, '')) || (/^(a|an|about a)\b/.test(s) ? 1 : 0);
   if (/hour|minute|just now|today/.test(s)) return 0;
+  if (/yesterday/.test(s)) return 1;
   if (/day/.test(s)) return Math.round(n);
   if (/week/.test(s)) return Math.round(n * 7);
   if (/month/.test(s)) return Math.round(n * 30);
@@ -516,6 +517,23 @@ async function readBoard({ company, ats, token, region }) {
       push({ id: `zr-${token}-${x.id}`, title, link: `https://${token}/jobs/Careers/${x.id}/${String(title || '').replace(/[^A-Za-z0-9]+/g, '-')}`,
         loc: [x.City, x.State, x.Country, x.Remote_Job ? 'Remote' : ''].filter(Boolean).join(', '),
         publishedMs: Date.parse(x.Date_Opened), commitment: x.Job_Type, snippet: stripHtml(x.Job_Description).slice(0, BODY_CHARS) });
+    }
+  } else if (ats === 'workday') {
+    // Workday: token is "tenant|wdN|site", from a careers URL like https://kantar.wd3.myworkdayjobs.com/KANTAR.
+    // Its public job search is a POST to /wday/cxs/<tenant>/<site>/jobs. Undocumented, so it may change.
+    // It only returns a relative date ("Posted 3 Days Ago"; "30+ Days" means at least 30).
+    const [tenant, wd, site] = String(token).split('|');
+    const host = `https://${tenant}.${wd}.myworkdayjobs.com`;
+    for (const q of cfg.workdaySearches || ['marketing', 'content', 'SEO']) {
+      const j = await getJson(`${host}/wday/cxs/${tenant}/${site}/jobs`, { method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ appliedFacets: {}, limit: 20, offset: 0, searchText: q }) });
+      for (const x of (j && j.jobPostings) || []) {
+        if (rows.some(r => r.link === host + '/' + site + x.externalPath)) continue;
+        const d = relativeAgeToDays(x.postedOn);
+        push({ id: `wd-${tenant}-${x.bulletFields?.[0] || x.externalPath}`, title: x.title, link: `${host}/${site}${x.externalPath}`,
+          loc: x.locationsText || '', publishedMs: d === null ? null : Date.now() - d * 86400000, snippet: '' });
+      }
     }
   } else if (ats === 'recruitee') {
     const j = await getJson(`https://${token}.recruitee.com/api/offers/`);

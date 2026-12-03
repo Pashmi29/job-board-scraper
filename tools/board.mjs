@@ -9,7 +9,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const keyOf = (company, title) => `${company || ''}|${title || ''}`.toLowerCase().trim();
 
-export function buildBoard(payload, reviewed = {}) {
+export function buildBoard(payload, reviewed = {}, dailyLinks = []) {
   const byKey = new Map(payload.candidates.map(c => [keyOf(c.company, c.title), c]));
   const checked = Object.entries(reviewed).filter(([k, r]) => !k.startsWith('_') && r && r.verdict);
   const verdictOf = new Map(checked.map(([k, r]) => [k, r.verdict]));
@@ -63,6 +63,9 @@ ul.list a{color:var(--ink);font-weight:600}.tags{display:flex;flex-wrap:wrap;gap
 </style></head><body><main>
 <h1>Your job board</h1>
 <p class="sub">Run of ${esc(payload.date)}: ${esc(payload.scanned)} jobs scanned, ${esc(payload.kept)} passed your filters. Checked jobs come first, then the rest, best fit first.</p>
+${dailyLinks.length ? `<h2>Daily LinkedIn checks <span class="count">open, read, done in 10 minutes</span></h2>
+<p class="sub">Saved searches you open yourself. Nothing here logs in to LinkedIn or reads it automatically. Paste any good post into posts-inbox.txt and the next run scores it.</p>
+<ul class="list">${dailyLinks.map(l => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>${l.why ? `<span class="meta">${esc(l.why)}</span>` : ''}</li>`).join('\n')}</ul>` : ''}
 ${section('apply', 'Apply')}
 ${section('maybe', 'Maybe')}
 ${section('hold', 'Hold: check before applying')}
@@ -76,8 +79,10 @@ export function writeBoard(date) {
   const payload = JSON.parse(readFileSync(join(ROOT, 'out', `${date}.json`), 'utf8'));
   const reviewedFile = join(ROOT, 'reviewed.json');
   const reviewed = existsSync(reviewedFile) ? JSON.parse(readFileSync(reviewedFile, 'utf8')) : {};
+  const cfgFile = join(ROOT, 'config.json');
+  const dailyLinks = existsSync(cfgFile) ? (JSON.parse(readFileSync(cfgFile, 'utf8')).linkedinDailyLinks || []) : [];
   const file = join(ROOT, 'out', `${date}.html`);
-  writeFileSync(file, buildBoard(payload, reviewed));
+  writeFileSync(file, buildBoard(payload, reviewed, dailyLinks));
   return file;
 }
 

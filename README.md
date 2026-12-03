@@ -110,6 +110,8 @@ Then edit `config.json`. Nothing in `scrape.mjs` needs changing.
 | `payFloor` / `payCurrency` | cut anything whose published band tops out below this (yearly, in `payCurrency`) |
 | `fxAuto` / `fxToPayCurrency` | fetch today's exchange rates, with fallback rates if that fails |
 | `remoteOnly` | cut anything that is not explicitly remote |
+| `linkedinDailyLinks` | saved LinkedIn post and job searches, shown on the board for you to open yourself (nothing reads LinkedIn automatically) |
+| `workdaySearches` | keywords for companies on Workday (watchlist `ats: "workday"`, `token: "tenant\|wdN\|site"`). Experimental: Workday's public search is undocumented and often rate-limits |
 | `commitmentBlock` | cut by employment type, e.g. `contract\|freelance\|part.?time` |
 | `fitKeywords` / `preferredCompanies` / `preferredCompanyBonus` / `minFit` | how roles are scored and ranked, and the lowest score to keep |
 | `remotiveCategories` / `remotiveSearches` / `remoteOkTags` / `wwrFeeds` | what to read on Remotive, Remote OK and We Work Remotely |

@@ -63,6 +63,11 @@
   "jobicyIndustry": "dev",
   "jobicyGeoMatch": "usa|united states|anywhere|worldwide",
 
+  "linkedinDailyLinks": [
+    { "label": "Posts: hiring + your role (past week)", "url": "https://www.linkedin.com/search/results/content/?keywords=hiring%20software%20engineer%20remote&datePosted=%22past-week%22", "why": "Open it yourself each morning" }
+  ],
+  "workdaySearches": ["engineer"],
+
   "braveApiKey": "",
   "linkedinPostFreshness": "pw",
   "linkedinPostQueries": ["site:linkedin.com/posts hiring \"software engineer\" remote"],
