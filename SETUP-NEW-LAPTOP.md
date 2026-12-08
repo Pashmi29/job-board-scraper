@@ -11,24 +11,28 @@ About 20 minutes. Do the steps in order. Wherever it says "type", type it exactl
 
 Restart the laptop once both are installed.
 
-## 2. Put your job-search folder back
+## 2. Get the code, then put your personal files back
 
-Your personal files (settings, watchlist, tracker, answers, audits) are **not** on GitHub, on purpose.
-They are in the backup zip you emailed yourself (subject "Job search handover").
-
-1. Download the zip from that email.
-2. Right-click it, choose **Extract All**, and extract to **Documents**. You should now have
-   `Documents\Job search` with a `job-board-scraper` folder inside.
-
-No backup? Get the code fresh instead: open **PowerShell** (Start menu, type PowerShell), then type:
+**a. The code (from GitHub).** Open **PowerShell** (Start menu, type PowerShell), then type:
 
 ```
 cd $HOME\Documents
 git clone https://github.com/Pashmi29/job-board-scraper.git "Job search\job-board-scraper"
 ```
 
-Then copy `config.example.json` to `config.json` and `watchlist.example.json` to `watchlist.json`
-inside that folder, and ask Claude to fill them in for you.
+You now have `Documents\Job search\job-board-scraper`.
+
+**b. Your personal files (from your email).** Settings, watchlist, tracker, answers and audits are
+**not** on GitHub, on purpose. They are in the zip you emailed yourself (subject "Job search handover").
+
+1. Download the zip from that email.
+2. Right-click it and choose **Extract All**.
+3. Open the extracted folder, open the **Job search** folder inside it, select everything
+   (Ctrl + A), copy it (Ctrl + C), go to `Documents\Job search` and paste (Ctrl + V).
+   If Windows asks, choose **Replace the files in the destination**.
+
+No backup? In `job-board-scraper`, copy `config.example.json` to `config.json` and
+`watchlist.example.json` to `watchlist.json`, and ask Claude to fill them in for you.
 
 ## 3. Install the scraper's parts (once)
 
