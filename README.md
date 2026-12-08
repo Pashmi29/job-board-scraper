@@ -97,6 +97,8 @@ outlive the job.
 
 ## Setup
 
+New laptop, or not technical? Follow [SETUP-NEW-LAPTOP.md](SETUP-NEW-LAPTOP.md) step by step.
+
 Requires Node 18+ and a local Chrome.
 
 ```bash
