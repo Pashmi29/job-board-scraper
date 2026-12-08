@@ -9,7 +9,17 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const keyOf = (company, title) => `${company || ''}|${title || ''}`.toLowerCase().trim();
 
-export function buildBoard(payload, reviewed = {}, dailyLinks = []) {
+// What to prioritise among freshly funded companies: closest to her experience first.
+const FIT_SIGNALS = [
+  [/\baeo\b|\bgeo\b|ai search|ai answers|visibility in ai|answer engine|\bseo\b/i, 5, 'AEO / search'],
+  [/research|insight|survey|interview|customer feedback/i, 4, 'research tech'],
+  [/voice|call center|call centre|agent/i, 3, 'AI agents / voice'],
+  [/health|clinical|patient|medical/i, 3, 'health tech'],
+  [/india|bengaluru|bangalore|mumbai|delhi|gurugram|noida|pune|hyderabad|chennai/i, 2, 'India'],
+  [/b2b|saas|enterprise|compliance|security/i, 1, 'B2B software'],
+];
+
+export function buildBoard(payload, reviewed = {}, dailyLinks = [], outreach = { due: [], newCompanies: [] }) {
   const byKey = new Map(payload.candidates.map(c => [keyOf(c.company, c.title), c]));
   const checked = Object.entries(reviewed).filter(([k, r]) => !k.startsWith('_') && r && r.verdict);
   const verdictOf = new Map(checked.map(([k, r]) => [k, r.verdict]));
@@ -63,6 +73,12 @@ ul.list a{color:var(--ink);font-weight:600}.tags{display:flex;flex-wrap:wrap;gap
 </style></head><body><main>
 <h1>Your job board</h1>
 <p class="sub">Run of ${esc(payload.date)}: ${esc(payload.scanned)} jobs scanned, ${esc(payload.kept)} passed your filters. Checked jobs come first, then the rest, best fit first.</p>
+${outreach.due.length ? `<h2>Follow-ups due today <span class="count">${outreach.due.length}</span></h2>
+<p class="sub">Send each yourself, with the company's audit attached where you have one. Then mark it sent: <code>node tools/outreach.mjs done &lt;id&gt;</code>.</p>
+<ul class="list">${outreach.due.map(r => `<li><span><b>#${esc(r.id)} ${esc(r.company)}</b> · ${esc(r.role)}</span><span class="meta">${esc(r.channel)}${r.person ? ' · ' + esc(r.person) : ''} · sent ${esc(r.sentOn)}${r.notes ? ' · ' + esc(r.notes) : ''}</span></li>`).join('\n')}</ul>` : ''}
+${outreach.newCompanies.length ? `<h2>Just raised money: write to them <span class="count">${outreach.newCompanies.length} from this week's funding news</span></h2>
+<p class="sub">Freshly funded companies hire marketers within weeks, often before posting a job. Find the marketing head or founder on LinkedIn and send a two-line note with one relevant proof point.</p>
+<ul class="list">${outreach.newCompanies.map(c => `<li><a href="${esc(c.link)}" target="_blank" rel="noopener">${esc(c.company)}</a><span class="meta">${esc(c.headline)}</span>${c.why.length ? `<span class="tags">${c.why.map(w => `<span>${esc(w)}</span>`).join('')}</span>` : ''}${c.ats ? `<span class="meta">Hiring system found (${esc(c.ats)}, ${esc(c.openRoles)} open roles), now on your watchlist. Name match not verified: check it is the same company.</span>` : ''}</li>`).join('\n')}</ul>` : ''}
 ${dailyLinks.length ? `<h2>Daily LinkedIn checks <span class="count">open, read, done in 10 minutes</span></h2>
 <p class="sub">Saved searches you open yourself. Nothing here logs in to LinkedIn or reads it automatically. Paste any good post into posts-inbox.txt and the next run scores it.</p>
 <ul class="list">${dailyLinks.map(l => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>${l.why ? `<span class="meta">${esc(l.why)}</span>` : ''}</li>`).join('\n')}</ul>` : ''}
@@ -81,8 +97,22 @@ export function writeBoard(date) {
   const reviewed = existsSync(reviewedFile) ? JSON.parse(readFileSync(reviewedFile, 'utf8')) : {};
   const cfgFile = join(ROOT, 'config.json');
   const dailyLinks = existsSync(cfgFile) ? (JSON.parse(readFileSync(cfgFile, 'utf8')).linkedinDailyLinks || []) : [];
+  // Follow-ups due (outreach.json) and the latest funding-news finds (out/discover-*.json), ranked by fit.
+  const todayStr = new Date().toISOString().slice(0, 10);
+  let due = [];
+  try { due = JSON.parse(readFileSync(join(ROOT, 'outreach.json'), 'utf8')).filter(r => r.status === 'open' && r.followUpOn && r.followUpOn <= todayStr); } catch {}
+  let newCompanies = [];
+  const lastDiscover = readdirSync(join(ROOT, 'out')).filter(f => /^discover-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort().pop();
+  if (lastDiscover) {
+    const d = JSON.parse(readFileSync(join(ROOT, 'out', lastDiscover), 'utf8'));
+    newCompanies = d.companies.map(c => {
+      const text = c.company + ' ' + c.headline;
+      const hits = FIT_SIGNALS.filter(([re]) => re.test(text));
+      return { ...c, score: hits.reduce((s, [, w]) => s + w, 0), why: hits.map(([, , l]) => l) };
+    }).filter(c => c.score >= 3).sort((a, b) => b.score - a.score).slice(0, 15);
+  }
   const file = join(ROOT, 'out', `${date}.html`);
-  writeFileSync(file, buildBoard(payload, reviewed, dailyLinks));
+  writeFileSync(file, buildBoard(payload, reviewed, dailyLinks, { due, newCompanies }));
   return file;
 }
 

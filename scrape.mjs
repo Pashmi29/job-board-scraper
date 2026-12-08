@@ -5,6 +5,7 @@
 
 import puppeteer from 'puppeteer-core';
 import { writeBoard } from './tools/board.mjs';
+import { discover, lastDiscoverAgeDays } from './tools/discover.mjs';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -694,6 +695,10 @@ async function main() {
   const rejected = new Set(loadJson(REJECTED_FILE, []).map(k => k.toLowerCase().trim()));
 
   await refreshFx();
+  // Weekly: find companies that just raised money and add the readable ones to the watchlist before it is read.
+  if (sourceOn('discover') && lastDiscoverAgeDays() >= (cfg.discoverEveryDays ?? 7)) {
+    try { await discover(); } catch (e) { console.error('New-company finder failed:', e.message); }
+  }
   let rows = [];
   // HiringCafe needs a headless Chrome. Leave it out with "disabledSources": ["hiringcafe"].
   if (sourceOn('hiringcafe') && ((cfg.hiringCafeDepartments || []).length || (cfg.hiringCafeQueries || []).length)) {

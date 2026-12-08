@@ -49,6 +49,14 @@ restricted). Instead: paste posts you see into `posts-inbox.txt` (text and link,
 and they are scored like any other job; and, if you add a Brave Search API key (`braveApiKey`), it
 searches the public web index for recent `linkedin.com/posts` hiring posts using `linkedinPostQueries`.
 
+**Finds new companies every week.** `tools/discover.mjs` reads startup funding news (Google News search
+feeds, Inc42, YourStory, Economic Times, TechCrunch, Crunchbase News), picks out companies that just raised
+money in relevant fields, and adds the ones whose hiring system it can read to the watchlist. The board lists
+the best fits to write to, since freshly funded companies hire within weeks, often before posting a job.
+
+**Tracks outreach.** `tools/outreach.mjs` keeps who you applied to or wrote to and when to follow up
+(`outreach.json`, gitignored); the board shows the follow-ups due today.
+
 **Ranks what is left by fit.** Each kept role gets a fit score from weighted keywords you set
 (`fitKeywords`), with title matches counting double and a bonus for employers you'd prefer
 (`preferredCompanies`). The board is sorted best fit first and says which keywords matched.
@@ -110,6 +118,7 @@ Then edit `config.json`. Nothing in `scrape.mjs` needs changing.
 | `payFloor` / `payCurrency` | cut anything whose published band tops out below this (yearly, in `payCurrency`) |
 | `fxAuto` / `fxToPayCurrency` | fetch today's exchange rates, with fallback rates if that fails |
 | `remoteOnly` | cut anything that is not explicitly remote |
+| `discoverEveryDays` / `discoverDays` / `fundingFeeds` / `discoverRelevant` / `discoverSkip` | the weekly new-company finder (`tools/discover.mjs`): how often it runs (default 7 days), how far back it reads funding news (default 10 days), which feeds, and which raises count. Readable companies join the watchlist; the board lists the best fits to write to |
 | `linkedinDailyLinks` | saved LinkedIn post and job searches, shown on the board for you to open yourself (nothing reads LinkedIn automatically) |
 | `workdaySearches` | keywords for companies on Workday (watchlist `ats: "workday"`, `token: "tenant\|wdN\|site"`). Experimental: Workday's public search is undocumented and often rate-limits |
 | `commitmentBlock` | cut by employment type, e.g. `contract\|freelance\|part.?time` |
